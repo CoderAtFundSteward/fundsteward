@@ -290,7 +290,7 @@ async def trigger_sync(current_user: CurrentCompanyUser, db: DBSession) -> dict:
 
 @router.get(
     "/sync/{task_id}",
-    summary="Poll Celery sync task status",
+    summary="Poll sync task status",
 )
 async def sync_status(
     task_id: str,
@@ -298,39 +298,51 @@ async def sync_status(
     db: DBSession,
 ) -> dict:
     """
-    Returns the live status of a queued or running sync task.
+    Returns the status of a manual sync task by reading SyncLog.
+
+    Why SyncLog instead of Celery's AsyncResult
+    --------------------------------------------
+    `sync_company_manual` now dispatches `sync_company` asynchronously and
+    returns immediately.  Its own Celery result would show SUCCESS as soon
+    as it dispatched, not when the actual sync finishes.
+
+    Instead, we read the most recent SyncLog row for this task_id — which
+    is written by `_sync_single_connection` and transitions through
+    queued → started → success/failed.  This gives accurate progress
+    regardless of how the task was dispatched.
 
     Ownership verification
     ----------------------
-    Before returning any data, we verify that a SyncLog row with this task_id
-    belongs to the authenticated user's company.  Requests for task IDs that
-    belong to other tenants (or that don't exist at all) receive a 404 rather
-    than a 403 so that we don't reveal whether the task ID is valid.
-
-    The SyncLog "queued" row is written by trigger_sync at enqueue time, so
-    ownership can be verified immediately — even before the Celery worker
-    starts and while the task is still PENDING.
+    The SyncLog row is written by `trigger_sync` at enqueue time with
+    `company_id = current_user.company_id`, so ownership is verified before
+    returning any data.  Unknown or foreign task IDs return 404.
     """
-    # Verify ownership via the SyncLog anchor written at enqueue time.
     log_result = await db.execute(
-        select(SyncLog).where(
+        select(SyncLog)
+        .where(
             SyncLog.task_id == task_id,
             SyncLog.company_id == current_user.company_id,
-        ).limit(1)
+        )
+        .order_by(SyncLog.started_at.desc())
+        .limit(1)
     )
-    if log_result.scalar_one_or_none() is None:
+    log = log_result.scalar_one_or_none()
+
+    if log is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task not found",
         )
 
-    from app.tasks.celery_app import celery_app
-
-    result = celery_app.AsyncResult(task_id)
     return {
         "task_id": task_id,
-        "status": result.status,
-        "result": result.result if result.ready() else None,
+        "status": log.status,
+        "transactions_fetched": log.transactions_fetched,
+        "transactions_upserted": log.transactions_upserted,
+        "started_at": log.started_at.isoformat() if log.started_at else None,
+        "completed_at": log.completed_at.isoformat() if log.completed_at else None,
+        "duration_seconds": log.duration_seconds,
+        "error_message": log.error_message,
     }
 
 

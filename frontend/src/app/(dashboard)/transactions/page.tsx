@@ -62,7 +62,7 @@ export default function TransactionsPage() {
 
   const meta = data?.meta;
   const isSyncing =
-    syncStatus && syncStatus.status !== "SUCCESS" && syncStatus.status !== "FAILURE";
+    syncStatus && syncStatus.status !== "success" && syncStatus.status !== "failed";
 
   const SortIcon = ({ col }: { col: SortBy }) =>
     sortBy === col ? (
@@ -83,9 +83,9 @@ export default function TransactionsPage() {
           {isSyncing && (
             <span className="animate-pulse text-sm text-gray-500">Syncing…</span>
           )}
-          {syncStatus?.status === "SUCCESS" && (
+          {syncStatus?.status === "success" && (
             <span className="text-sm font-medium text-green-600">
-              ✓ {syncStatus.result?.upserted ?? 0} records synced
+              ✓ {syncStatus.transactions_upserted ?? 0} records synced
             </span>
           )}
           <Button

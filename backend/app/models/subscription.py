@@ -25,6 +25,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConst
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.enums import SubscriptionPlan, SubscriptionStatus
 from app.db.base import Base, TimestampMixin, UUIDMixin
 
 if TYPE_CHECKING:
@@ -56,8 +57,7 @@ class Subscription(Base, UUIDMixin, TimestampMixin):
     )
 
     # ── Plan ─────────────────────────────────────────────────────────────────
-    # "free" | "pro" | "enterprise"
-    plan: Mapped[str] = mapped_column(String(50), default="free", nullable=False)
+    plan: Mapped[str] = mapped_column(String(50), default=SubscriptionPlan.FREE, nullable=False)
 
     # ── Stripe identifiers — NULL for the free plan ───────────────────────────
     stripe_customer_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -66,9 +66,8 @@ class Subscription(Base, UUIDMixin, TimestampMixin):
     stripe_price_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # ── Status ────────────────────────────────────────────────────────────────
-    # "free" | "active" | "trialing" | "past_due" | "canceled" | "incomplete" | "unpaid"
-    # Mirrors Stripe's subscription statuses; "free" is our own sentinel.
-    status: Mapped[str] = mapped_column(String(50), default="free", nullable=False)
+    # Mirrors Stripe's statuses; SubscriptionStatus.FREE is our own sentinel.
+    status: Mapped[str] = mapped_column(String(50), default=SubscriptionStatus.FREE, nullable=False)
 
     # ── Billing cycle (NULL for free plan) ───────────────────────────────────
     current_period_start: Mapped[Optional[datetime]] = mapped_column(

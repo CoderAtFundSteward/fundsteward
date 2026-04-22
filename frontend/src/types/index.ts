@@ -64,13 +64,15 @@ export interface PaginatedTransactions {
 
 export interface CategoryBreakdown {
   category: string | null;
-  count: number;
-  total: number;
+  transaction_count: number;
+  total_amount: number;
+  total_inflow: number;
+  total_outflow: number;
 }
 
 /** Matches backend TransactionSummary */
 export interface TransactionSummary {
-  total_count: number;
+  transaction_count: number;
   total_inflow: number;
   total_outflow: number;
   net_amount: number;
@@ -87,6 +89,12 @@ export interface TokenResponse {
 
 export interface SyncStatus {
   task_id: string;
-  status: "PENDING" | "STARTED" | "SUCCESS" | "FAILURE" | string;
-  result: { upserted: number } | null;
+  /** Matches SyncLog.status: "queued" | "started" | "success" | "failed" | "skipped" | "partial" */
+  status: "queued" | "started" | "success" | "failed" | "skipped" | "partial" | string;
+  transactions_fetched: number;
+  transactions_upserted: number;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_seconds: number | null;
+  error_message: string | null;
 }

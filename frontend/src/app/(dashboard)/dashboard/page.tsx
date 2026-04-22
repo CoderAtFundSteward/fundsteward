@@ -66,8 +66,8 @@ export default function DashboardPage() {
 
   const isSyncing =
     syncStatus &&
-    syncStatus.status !== "SUCCESS" &&
-    syncStatus.status !== "FAILURE";
+    syncStatus.status !== "success" &&
+    syncStatus.status !== "failed";
 
   return (
     <div className="space-y-8">
@@ -85,12 +85,12 @@ export default function DashboardPage() {
           {isSyncing && (
             <span className="text-sm text-gray-500 animate-pulse">Syncing…</span>
           )}
-          {syncStatus?.status === "SUCCESS" && (
+          {syncStatus?.status === "success" && (
             <span className="text-sm font-medium text-green-600">
-              ✓ Synced {syncStatus.result?.upserted ?? 0} records
+              ✓ Synced {syncStatus.transactions_upserted ?? 0} records
             </span>
           )}
-          {syncStatus?.status === "FAILURE" && (
+          {syncStatus?.status === "failed" && (
             <span className="text-sm font-medium text-red-600">Sync failed</span>
           )}
           <Button
@@ -132,7 +132,7 @@ export default function DashboardPage() {
           iconBg="bg-blue-50"
           iconColor="text-blue-600"
           label="Total transactions"
-          value={String(summary?.total_count ?? txData?.meta?.total ?? 0)}
+          value={String(summary?.transaction_count ?? txData?.meta?.total ?? 0)}
         />
         <KpiCard
           icon={<ArrowUpRight className="h-6 w-6" />}
@@ -174,10 +174,10 @@ export default function DashboardPage() {
                     <span className="text-sm font-medium text-gray-800">
                       {cat.category ?? "Uncategorised"}
                     </span>
-                    <Badge variant="gray">{cat.count}</Badge>
+                    <Badge variant="gray">{cat.transaction_count}</Badge>
                   </div>
-                  <span className={`text-sm font-semibold ${cat.total >= 0 ? "text-green-600" : "text-red-600"}`}>
-                    {formatCurrency(cat.total)}
+                  <span className={`text-sm font-semibold ${cat.total_amount >= 0 ? "text-green-600" : "text-red-600"}`}>
+                    {formatCurrency(cat.total_amount)}
                   </span>
                 </div>
               ))}

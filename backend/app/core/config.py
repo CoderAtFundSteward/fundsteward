@@ -1,11 +1,53 @@
 from functools import lru_cache
 from typing import List
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @model_validator(mode="after")
+    def _validate_production_secrets(self) -> "Settings":
+        """
+        Fail fast if critical secrets are missing or obviously insecure in
+        production.  This surfaces misconfiguration at startup rather than at
+        the first user request that exercises the affected feature.
+        """
+        if self.APP_ENV != "production":
+            return self
+
+        errors: List[str] = []
+
+        if not self.SECRET_KEY or len(self.SECRET_KEY) < 32:
+            errors.append(
+                "SECRET_KEY must be at least 32 characters in production. "
+                "Generate one with: openssl rand -hex 32"
+            )
+
+        if not self.STRIPE_SECRET_KEY or not self.STRIPE_SECRET_KEY.startswith("sk_live_"):
+            errors.append(
+                "STRIPE_SECRET_KEY must be set to a live key (sk_live_...) in production."
+            )
+
+        if not self.STRIPE_WEBHOOK_SECRET or not self.STRIPE_WEBHOOK_SECRET.startswith("whsec_"):
+            errors.append(
+                "STRIPE_WEBHOOK_SECRET must be a valid Stripe signing secret (whsec_...) in production."
+            )
+
+        if not self.STRIPE_PRO_PRICE_ID:
+            errors.append("STRIPE_PRO_PRICE_ID must be set in production.")
+
+        if not self.STRIPE_ENTERPRISE_PRICE_ID:
+            errors.append("STRIPE_ENTERPRISE_PRICE_ID must be set in production.")
+
+        if errors:
+            raise ValueError(
+                "Production configuration errors:\n" + "\n".join(f"  - {e}" for e in errors)
+            )
+
+        return self
 
     # App
     APP_NAME: str = "FundSteward"
@@ -23,7 +65,7 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
 
     # JWT
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
@@ -39,12 +81,6 @@ class Settings(BaseSettings):
     # Price IDs from your Stripe product catalogue
     STRIPE_PRO_PRICE_ID: str = ""
     STRIPE_ENTERPRISE_PRICE_ID: str = ""
-
-    # Scheduled sync
-    # SYNC_INTERVAL_MINUTES is the legacy single-interval setting.
-    # With plan-based gating, the beat fires every BEAT_INTERVAL_MINUTES and
-    # sync_all_companies decides per-company based on the plan's sync interval.
-    SYNC_INTERVAL_MINUTES: int = 60  # kept for backward compatibility
 
     # Celery worker tuning
     # Max tasks per worker child before it is recycled (prevents memory leaks)

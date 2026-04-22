@@ -3,7 +3,9 @@ Authentication endpoints: signup, login, token refresh, and current-user lookup.
 """
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from app.core.dependencies import CurrentUser, DBSession
 from app.core.exceptions import ConflictError
@@ -19,10 +21,12 @@ from app.schemas.user import UserResponse
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+limiter = Limiter(key_func=get_remote_address)
 
 
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-async def signup(payload: SignupRequest, db: DBSession) -> TokenResponse:
+@limiter.limit("10/minute")
+async def signup(request: Request, payload: SignupRequest, db: DBSession) -> TokenResponse:
     """Create a new user account and return a token pair."""
     service = UserService(db)
     if await service.get_by_email(payload.email):
@@ -36,7 +40,8 @@ async def signup(payload: SignupRequest, db: DBSession) -> TokenResponse:
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(payload: LoginRequest, db: DBSession) -> TokenResponse:
+@limiter.limit("10/minute")
+async def login(request: Request, payload: LoginRequest, db: DBSession) -> TokenResponse:
     """Authenticate with email + password and return a token pair."""
     service = UserService(db)
     user = await service.get_by_email(payload.email)

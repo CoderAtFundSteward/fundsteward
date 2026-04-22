@@ -52,17 +52,17 @@ from uuid import UUID
 
 from celery import group
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
+from app.core.enums import ConnectionStatus, SyncStatus, SyncTrigger
 from app.core.exceptions import (
     CodatAPIError,
     CodatAuthError,
     CodatDataNotReady,
     CodatRateLimitError,
-    CodatServerError,
 )
 from app.core.plans import get_plan
 from app.models.company import Company
@@ -157,7 +157,7 @@ def _sync_single_connection(
         codat_connection_id=conn.codat_connection_id,
         task_id=task_id,
         triggered_by=triggered_by,
-        status="started",
+        status=SyncStatus.STARTED,
         started_at=started,
     )
     db.add(log)
@@ -181,7 +181,7 @@ def _sync_single_connection(
             conn.codat_connection_id,
         )
         _finalize_log(
-            db, log, status="skipped",
+            db, log, status=SyncStatus.SKIPPED,
             error_message="Codat dataset not ready — queued for retry",
             started=started,
         )
@@ -189,7 +189,7 @@ def _sync_single_connection(
 
     except Exception as exc:
         _finalize_log(
-            db, log, status="failed",
+            db, log, status=SyncStatus.FAILED,
             error_message=str(exc),
             error_traceback=traceback.format_exc(),
             started=started,
@@ -210,7 +210,7 @@ def _sync_single_connection(
     }
 
     if not raw_txns:
-        _finalize_log(db, log, status="success", started=started)
+        _finalize_log(db, log, status=SyncStatus.SUCCESS, started=started)
         logger.info(
             "No transactions to sync | codat_connection_id=%s",
             conn.codat_connection_id,
@@ -244,7 +244,7 @@ def _sync_single_connection(
     conn.last_synced_at = _now()
     db.add(conn)
 
-    _finalize_log(db, log, status="success", started=started)
+    _finalize_log(db, log, status=SyncStatus.SUCCESS, started=started)
     logger.info(
         "Sync success | sync_log_id=%s | fetched=%d | upserted=%d | codat_connection_id=%s",
         log.id,
@@ -290,6 +290,7 @@ def sync_company(
     self,
     company_id: str,
     triggered_by: str = "scheduled",
+    external_task_id: Optional[str] = None,
 ) -> dict:
     """
     Sync all linked Codat connections for a single company.
@@ -303,7 +304,10 @@ def sync_company(
     """
     cid = UUID(company_id)
     codat = SyncCodatClient()
-    task_id = self.request.id or ""
+    # When called from sync_company_manual, external_task_id carries the
+    # manual task's ID so that SyncLog rows are stamped with the ID that
+    # the API returned to the frontend for polling.
+    task_id = external_task_id or self.request.id or ""
 
     logger.info(
         "sync_company started | task_id=%s | company_id=%s | triggered_by=%s",
@@ -318,7 +322,7 @@ def sync_company(
                 db.execute(
                     select(CodatConnection).where(
                         CodatConnection.company_id == cid,
-                        CodatConnection.status == "linked",
+                        CodatConnection.status == ConnectionStatus.LINKED,
                         CodatConnection.codat_connection_id.isnot(None),
                     )
                 )
@@ -443,26 +447,30 @@ def sync_company_manual(self, company_id: str) -> dict:
     Manual sync triggered by the user via the API.
 
     Routes to the `sync_high` queue so it preempts scheduled background
-    syncs without needing a dedicated worker process in development.
+    syncs.
 
     Task ID propagation
     -------------------
-    We call `sync_company.apply(..., task_id=self.request.id)` rather than
-    `sync_company(...)` directly.  The `.apply()` form sets up a Celery
-    request context with our task ID so that every SyncLog row written
-    by `_sync_single_connection` is stamped with the same ID that the API
-    returned to the caller.  This is required for ownership verification in
-    GET /transactions/sync/{task_id} to work correctly.
+    `external_task_id=self.request.id` is passed to `sync_company` so
+    that every SyncLog row written by `_sync_single_connection` is stamped
+    with this manual task's ID — the same ID the API returned to the frontend
+    for polling.
 
-    `apply()` runs the task synchronously in this worker process and re-raises
-    any exception so that Celery's retry mechanism on this task still fires.
+    Unlike the previous implementation (which used `.apply()` and blocked
+    the worker synchronously), we now dispatch with `apply_async` so the
+    `sync_high` worker is freed immediately.  The frontend polls
+    GET /transactions/sync/{task_id} which reads SyncLog.status directly,
+    so there is no dependency on the Celery result of *this* task.
     """
-    result = sync_company.apply(
+    sync_company.apply_async(
         args=[company_id],
-        kwargs={"triggered_by": "manual"},
-        task_id=self.request.id,
+        kwargs={
+            "triggered_by": SyncTrigger.MANUAL,
+            "external_task_id": self.request.id,
+        },
+        queue="sync_high",
     )
-    return result.get(propagate=True)
+    return {"dispatched": True, "task_id": self.request.id}
 
 
 @celery_app.task(
@@ -495,8 +503,6 @@ def sync_all_companies() -> dict:
     company_ids_to_sync: List[str] = []
 
     with _SyncSession() as db:
-        from sqlalchemy import func
-
         # For each company: get its plan and the most recent connection sync time
         rows = db.execute(
             select(
@@ -511,7 +517,7 @@ def sync_all_companies() -> dict:
             .outerjoin(
                 CodatConnection,
                 (CodatConnection.company_id == Company.id)
-                & (CodatConnection.status == "linked"),
+                & (CodatConnection.status == ConnectionStatus.LINKED),
             )
             .group_by(Company.id, Subscription.plan)
         ).all()
@@ -549,7 +555,7 @@ def sync_all_companies() -> dict:
         return {"enqueued": 0}
 
     sync_group = group(
-        sync_company.s(cid, triggered_by="scheduled")
+        sync_company.s(cid, triggered_by=SyncTrigger.SCHEDULED)
         for cid in company_ids_to_sync
     )
     result = sync_group.delay()

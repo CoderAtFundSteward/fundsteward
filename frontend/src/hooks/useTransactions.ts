@@ -56,22 +56,18 @@ export function useTransactionSummary(filters: Omit<TransactionFilters, "page" |
 }
 
 export function useTriggerSync() {
-  const queryClient = useQueryClient();
   return useMutation<{ task_id: string; status: string }, Error>({
     mutationFn: async () => {
       const { data } = await api.post("/transactions/sync");
       return data;
     },
-    onSuccess: () => {
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: ["transactions"] });
-        queryClient.invalidateQueries({ queryKey: ["transactions-summary"] });
-      }, 3000);
-    },
+    // Cache invalidation is handled by useSyncStatus when the task
+    // reaches SUCCESS, avoiding the race condition of a fixed timeout.
   });
 }
 
 export function useSyncStatus(taskId: string | null) {
+  const queryClient = useQueryClient();
   return useQuery<SyncStatus>({
     queryKey: ["sync-status", taskId],
     queryFn: async () => {
@@ -81,8 +77,17 @@ export function useSyncStatus(taskId: string | null) {
     enabled: !!taskId,
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      if (status === "SUCCESS" || status === "FAILURE") return false;
+      if (status === "success" || status === "failed") return false;
       return 2000;
+    },
+    // When the sync completes successfully, invalidate transaction data so
+    // the list and summary reflect the newly upserted records.
+    select: (data) => {
+      if (data.status === "success") {
+        queryClient.invalidateQueries({ queryKey: ["transactions"] });
+        queryClient.invalidateQueries({ queryKey: ["transactions-summary"] });
+      }
+      return data;
     },
   });
 }

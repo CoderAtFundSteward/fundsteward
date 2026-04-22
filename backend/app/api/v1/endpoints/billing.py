@@ -36,15 +36,17 @@ verified before any DB write is performed.  The raw request body must be read
 before JSON parsing; FastAPI's `Request.body()` is used for this purpose.
 """
 import logging
-from typing import List
+from typing import List, Optional
 
 import stripe
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentCompanyUser, DBSession
 from app.core.plans import PLANS, get_plan
 from app.models.company import Company
+from app.models.processed_webhook_event import ProcessedWebhookEvent
 from app.models.subscription import Subscription
 from app.schemas.billing import (
     CancelResponse,
@@ -56,7 +58,8 @@ from app.schemas.billing import (
     PortalResponse,
     SubscriptionResponse,
 )
-from app.services.stripe_service import SubscriptionService, stripe_service
+from app.services.stripe_service import stripe_service
+from app.services.subscription_service import SubscriptionService
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +68,7 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
-async def _get_company(db, company_id) -> Company:
+async def _get_company(db: AsyncSession, company_id) -> Company:
     result = await db.execute(select(Company).where(Company.id == company_id))
     company = result.scalar_one_or_none()
     if company is None:
@@ -359,6 +362,20 @@ async def stripe_webhook(
 
     logger.info("Stripe webhook | event_type=%s | event_id=%s", event["type"], event["id"])
 
+    # ── Idempotency guard ─────────────────────────────────────────────────────
+    # Insert a ProcessedWebhookEvent row before touching any subscription data.
+    # The UNIQUE constraint on event_id means a second delivery of the same
+    # event will raise IntegrityError here, which we catch and treat as a
+    # no-op so Stripe gets its expected 200.
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.add(ProcessedWebhookEvent(event_id=event["id"], event_type=event["type"]))
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        logger.info("Stripe webhook duplicate | event_id=%s — skipping", event["id"])
+        return {"ok": True, "duplicate": True}
+
     event_type: str = event["type"]
     data = event["data"]["object"]
 
@@ -396,7 +413,7 @@ async def stripe_webhook(
 
 # ── Webhook event handlers ────────────────────────────────────────────────────
 
-async def _handle_checkout_completed(session: dict, db) -> None:
+async def _handle_checkout_completed(session: dict, db: AsyncSession) -> None:
     """
     checkout.session.completed — a new subscription has been purchased.
 
@@ -422,7 +439,7 @@ async def _handle_checkout_completed(session: dict, db) -> None:
     await sub_service.apply_stripe_subscription(company, stripe_sub)
 
 
-async def _handle_subscription_updated(stripe_sub_data: dict, db) -> None:
+async def _handle_subscription_updated(stripe_sub_data: dict, db: AsyncSession) -> None:
     """
     customer.subscription.updated / created — plan or status changed.
 
@@ -444,7 +461,7 @@ async def _handle_subscription_updated(stripe_sub_data: dict, db) -> None:
     await sub_service.apply_stripe_subscription(company, stripe_sub)
 
 
-async def _handle_subscription_deleted(stripe_sub_data: dict, db) -> None:
+async def _handle_subscription_deleted(stripe_sub_data: dict, db: AsyncSession) -> None:
     """
     customer.subscription.deleted — subscription ended (either expired after
     cancellation or payment failed after grace period).
@@ -462,7 +479,7 @@ async def _handle_subscription_deleted(stripe_sub_data: dict, db) -> None:
     await sub_service.downgrade_to_free(company)
 
 
-async def _handle_payment_failed(invoice: dict, db) -> None:
+async def _handle_payment_failed(invoice: dict, db: AsyncSession) -> None:
     """
     invoice.payment_failed — a payment attempt failed.
 
@@ -496,7 +513,7 @@ async def _handle_payment_failed(invoice: dict, db) -> None:
         )
 
 
-async def _handle_payment_succeeded(invoice: dict, db) -> None:
+async def _handle_payment_succeeded(invoice: dict, db: AsyncSession) -> None:
     """
     invoice.payment_succeeded — payment received; re-sync the subscription
     to capture updated current_period_end.
@@ -528,7 +545,7 @@ async def _handle_payment_succeeded(invoice: dict, db) -> None:
 
 # ── Webhook helpers ───────────────────────────────────────────────────────────
 
-async def _get_company_by_id_str(company_id_str: str, db) -> "Company | None":
+async def _get_company_by_id_str(company_id_str: str, db: AsyncSession) -> Optional[Company]:
     """Look up a Company by string UUID; returns None (with a warning) on failure."""
     try:
         import uuid

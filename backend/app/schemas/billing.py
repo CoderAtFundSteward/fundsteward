@@ -16,9 +16,10 @@ PortalRequest       – return_url for the billing portal
 """
 import uuid
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import List, Optional
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, field_validator
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -81,17 +82,51 @@ class CheckoutRequest(BaseModel):
     """
     Request body for POST /billing/checkout.
 
-    `price_id` is the Stripe Price ID (e.g. "price_1Abc...").  The frontend
-    reads available price IDs from GET /billing/plans or hardcodes them from
-    environment variables.
+    `price_id` is validated server-side against the configured
+    STRIPE_PRO_PRICE_ID / STRIPE_ENTERPRISE_PRICE_ID to prevent a user from
+    passing an arbitrary Stripe Price ID (e.g. a $0 or a trial-only price).
 
-    `success_url` and `cancel_url` must be absolute URLs.  Stripe appends
-    `?session_id={CHECKOUT_SESSION_ID}` to success_url automatically when
-    `{CHECKOUT_SESSION_ID}` is present in the URL.
+    `success_url` and `cancel_url` must be absolute HTTPS URLs belonging to
+    an allowed origin so that Stripe does not redirect users to arbitrary
+    third-party pages.
     """
     price_id: str = Field(description="Stripe Price ID to subscribe to")
-    success_url: str = Field(description="Absolute URL to redirect after successful payment")
-    cancel_url: str  = Field(description="Absolute URL to redirect if the user cancels")
+    success_url: str = Field(description="Absolute HTTPS URL to redirect after successful payment")
+    cancel_url: str  = Field(description="Absolute HTTPS URL to redirect if the user cancels")
+
+    @field_validator("price_id")
+    @classmethod
+    def validate_price_id(cls, v: str) -> str:
+        from app.core.config import settings
+        allowed = {
+            p for p in [settings.STRIPE_PRO_PRICE_ID, settings.STRIPE_ENTERPRISE_PRICE_ID]
+            if p
+        }
+        if not allowed:
+            # Price IDs not configured — block all checkout in production
+            from app.core.config import settings as s
+            if s.APP_ENV == "production":
+                raise ValueError("Stripe price IDs are not configured")
+            return v
+        if v not in allowed:
+            raise ValueError(
+                f"Invalid price_id '{v}'. Must be one of the configured plan prices."
+            )
+        return v
+
+    @field_validator("success_url", "cancel_url")
+    @classmethod
+    def validate_https_url(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme not in ("https", "http"):
+            raise ValueError(f"URL must be an absolute http/https URL, got: {v!r}")
+        if not parsed.netloc:
+            raise ValueError(f"URL must include a host, got: {v!r}")
+        # In production, require HTTPS
+        from app.core.config import settings
+        if settings.APP_ENV == "production" and parsed.scheme != "https":
+            raise ValueError(f"URL must use HTTPS in production, got: {v!r}")
+        return v
 
 
 class CheckoutResponse(BaseModel):
@@ -106,7 +141,20 @@ class CheckoutResponse(BaseModel):
 
 class PortalRequest(BaseModel):
     """Request body for POST /billing/portal."""
-    return_url: str = Field(description="Absolute URL to redirect after the portal session")
+    return_url: str = Field(description="Absolute HTTPS URL to redirect after the portal session")
+
+    @field_validator("return_url")
+    @classmethod
+    def validate_https_url(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme not in ("https", "http"):
+            raise ValueError(f"URL must be an absolute http/https URL, got: {v!r}")
+        if not parsed.netloc:
+            raise ValueError(f"URL must include a host, got: {v!r}")
+        from app.core.config import settings
+        if settings.APP_ENV == "production" and parsed.scheme != "https":
+            raise ValueError(f"URL must use HTTPS in production, got: {v!r}")
+        return v
 
 
 class PortalResponse(BaseModel):

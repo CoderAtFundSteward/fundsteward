@@ -4,7 +4,7 @@ from app.core.dependencies import CurrentUser, DBSession
 from app.core.exceptions import ConflictError, NotFoundError
 from app.schemas.company import CompanyCreate, CompanyResponse, CompanyUpdate
 from app.services.company_service import CompanyService
-from app.services.stripe_service import SubscriptionService
+from app.services.subscription_service import SubscriptionService
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/companies", tags=["companies"])

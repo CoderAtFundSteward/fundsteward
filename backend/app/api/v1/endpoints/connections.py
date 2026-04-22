@@ -17,11 +17,16 @@ from typing import List
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from sqlalchemy import select
 
+from sqlalchemy import func
+
 from app.core.config import settings
 from app.core.dependencies import CurrentCompanyUser, DBSession
+from app.core.enums import ConnectionStatus
 from app.core.exceptions import CodatAPIError
+from app.core.plans import get_plan
 from app.models.company import Company
 from app.models.connection import CodatConnection
+from app.models.subscription import Subscription
 from app.schemas.connection import CodatLinkResponse, ConnectionStatusResponse
 from app.services.codat_service import codat_client
 
@@ -55,6 +60,34 @@ async def _get_or_create_codat_link(
     )
     company = company_result.scalar_one_or_none()
     company_name: str = company.name if company else str(current_user.company_id)
+
+    # ── Connection limit enforcement ──────────────────────────────────────────
+    # Count existing linked/pending connections and compare against the plan's
+    # max_connections.  -1 means unlimited (enterprise plan).
+    sub_result = await db.execute(
+        select(Subscription).where(Subscription.company_id == current_user.company_id)
+    )
+    subscription = sub_result.scalar_one_or_none()
+    plan_name = subscription.plan if subscription else "free"
+    plan = get_plan(plan_name)
+
+    if plan.max_connections != -1:
+        count_result = await db.execute(
+            select(func.count()).select_from(CodatConnection).where(
+                CodatConnection.company_id == current_user.company_id,
+                CodatConnection.status.in_([ConnectionStatus.LINKED, ConnectionStatus.PENDING]),
+            )
+        )
+        existing_count: int = count_result.scalar_one()
+        if existing_count >= plan.max_connections:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Your {plan.display_name} plan allows up to "
+                    f"{plan.max_connections} connection(s). "
+                    "Upgrade your plan to add more accounting connections."
+                ),
+            )
 
     # Check for an existing Codat connection for this tenant
     conn_result = await db.execute(
