@@ -1,0 +1,147 @@
+##
+## FundSteward — Render deployment configuration
+##
+## This file provisions all backend services in one click via Render Blueprints.
+## Docs: https://render.com/docs/blueprint-spec
+##
+## Usage:
+##   1. Push this repo to GitHub.
+##   2. In Render Dashboard → New → Blueprint → connect your repo.
+##   3. Render reads this file and creates all services automatically.
+##   4. Set the required environment variables listed under `envVars` in the
+##      Render Dashboard after the initial deploy (or use Render's secret groups).
+##
+
+services:
+  # ── FastAPI backend ─────────────────────────────────────────────────────────
+  - type: web
+    name: fundsteward-api
+    runtime: python
+    region: oregon              # change to your preferred Render region
+    plan: starter               # upgrade to standard for production traffic
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: >
+      uvicorn app.main:app
+        --host 0.0.0.0
+        --port $PORT
+        --workers 2
+        --proxy-headers
+        --forwarded-allow-ips='*'
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true        # Render auto-generates a secure value
+      - key: DATABASE_URL
+        sync: false                # Set manually in Render dashboard (from Supabase)
+      - key: REDIS_URL
+        sync: false                # Set manually in Render dashboard (from Upstash)
+      - key: CELERY_BROKER_URL
+        sync: false                # Same value as REDIS_URL
+      - key: CELERY_RESULT_BACKEND
+        sync: false                # Same value as REDIS_URL (or use a different DB index)
+      - key: CODAT_BASE_URL
+        value: https://api.codat.io
+      - key: CODAT_API_KEY
+        sync: false                # TODO: set in Render dashboard
+      - key: STRIPE_SECRET_KEY
+        sync: false                # TODO: set in Render dashboard
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false                # TODO: set in Render dashboard
+      - key: STRIPE_PRO_PRICE_ID
+        sync: false                # TODO: set in Render dashboard
+      - key: STRIPE_ENTERPRISE_PRICE_ID
+        sync: false                # TODO: set in Render dashboard
+      - key: ALLOWED_ORIGINS
+        sync: false                # TODO: set to ["https://your-vercel-app.vercel.app"] or your custom domain
+
+  # ── Celery worker (processes sync, sync_high, and default queues) ────────────
+  - type: worker
+    name: fundsteward-worker
+    runtime: python
+    region: oregon
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: >
+      celery -A app.tasks.celery_app worker
+        --loglevel=info
+        --concurrency=2
+        --queues=default,sync,sync_high
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: DATABASE_URL
+      - key: REDIS_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: REDIS_URL
+      - key: CELERY_BROKER_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: CELERY_BROKER_URL
+      - key: CELERY_RESULT_BACKEND
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: CELERY_RESULT_BACKEND
+      - key: CODAT_API_KEY
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: CODAT_API_KEY
+      - key: CODAT_BASE_URL
+        value: https://api.codat.io
+      - key: SECRET_KEY
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: SECRET_KEY
+
+  # ── Celery beat (scheduled syncs) ────────────────────────────────────────────
+  - type: worker
+    name: fundsteward-beat
+    runtime: python
+    region: oregon
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: celery -A app.tasks.celery_app beat --loglevel=info
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: DATABASE_URL
+      - key: REDIS_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: REDIS_URL
+      - key: CELERY_BROKER_URL
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: CELERY_BROKER_URL
+      - key: CELERY_RESULT_BACKEND
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: CELERY_RESULT_BACKEND
+      - key: SECRET_KEY
+        fromService:
+          name: fundsteward-api
+          type: web
+          envVarKey: SECRET_KEY
