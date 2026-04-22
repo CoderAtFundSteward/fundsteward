@@ -38,15 +38,45 @@ export interface Transaction {
   transaction_type: string | null;
   category: string | null;
   account_name: string | null;
+  codat_account_id: string | null;
   status: string;
+  created_at: string;
+  updated_at: string;
+  is_debit: boolean;
+  amount_formatted: string;
 }
 
-export interface PaginatedTransactions {
-  items: Transaction[];
+/** Matches backend PaginationMeta */
+export interface PaginationMeta {
   total: number;
   page: number;
   page_size: number;
   pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+}
+
+/** Matches backend PaginatedTransactions — items + meta wrapper */
+export interface PaginatedTransactions {
+  items: Transaction[];
+  meta: PaginationMeta;
+}
+
+export interface CategoryBreakdown {
+  category: string | null;
+  count: number;
+  total: number;
+}
+
+/** Matches backend TransactionSummary */
+export interface TransactionSummary {
+  total_count: number;
+  total_inflow: number;
+  total_outflow: number;
+  net_amount: number;
+  earliest_date: string | null;
+  latest_date: string | null;
+  by_category: CategoryBreakdown[];
 }
 
 export interface TokenResponse {
