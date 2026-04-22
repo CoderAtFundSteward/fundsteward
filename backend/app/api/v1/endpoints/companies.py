@@ -1,9 +1,10 @@
 from fastapi import APIRouter, status
 
 from app.core.dependencies import CurrentUser, DBSession
-from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.schemas.company import CompanyCreate, CompanyResponse, CompanyUpdate
 from app.services.company_service import CompanyService
+from app.services.stripe_service import SubscriptionService
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/companies", tags=["companies"])
@@ -31,6 +32,16 @@ async def create_company(
 
     company = await CompanyService(db).create(payload)
     await UserService(db).assign_company(current_user, company.id)
+
+    # Create the initial free-plan Subscription row immediately so that:
+    #   1. sync_all_companies can always join Company ↔ Subscription without
+    #      needing an OUTER JOIN + NULL check for brand-new companies.
+    #   2. GET /billing/subscription returns a valid row on the first call.
+    await SubscriptionService(db).get_or_create_free(
+        company_id=company.id,
+        user_id=current_user.id,
+    )
+
     return CompanyResponse.model_validate(company)
 
 

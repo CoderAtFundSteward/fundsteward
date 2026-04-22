@@ -7,6 +7,8 @@ from app.db.base import Base, TimestampMixin, UUIDMixin
 
 if TYPE_CHECKING:
     from app.models.connection import CodatConnection
+    from app.models.subscription import Subscription
+    from app.models.sync_log import SyncLog
     from app.models.transaction import Transaction
     from app.models.user import User
 
@@ -29,6 +31,16 @@ class Company(Base, UUIDMixin, TimestampMixin):
     )
     transactions: Mapped[List["Transaction"]] = relationship(
         "Transaction", back_populates="company", cascade="all, delete-orphan"
+    )
+    sync_logs: Mapped[List["SyncLog"]] = relationship(
+        "SyncLog", back_populates="company", cascade="all, delete-orphan"
+    )
+    # One subscription per company (created automatically as "free" on company setup)
+    subscription: Mapped[Optional["Subscription"]] = relationship(
+        "Subscription",
+        back_populates="company",
+        uselist=False,
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:

@@ -64,8 +64,10 @@ from app.core.exceptions import (
     CodatRateLimitError,
     CodatServerError,
 )
+from app.core.plans import get_plan
 from app.models.company import Company
 from app.models.connection import CodatConnection
+from app.models.subscription import Subscription
 from app.models.sync_log import SyncLog
 from app.models.transaction import Transaction
 from app.services.codat_client_sync import SyncCodatClient
@@ -469,34 +471,97 @@ def sync_company_manual(self, company_id: str) -> dict:
 )
 def sync_all_companies() -> dict:
     """
-    Scheduled beat task: fan out one `sync_company` task per company in
-    **parallel** using a Celery group.
+    Scheduled beat task: fan out one `sync_company` task per company that is
+    **due** for a sync, in parallel using a Celery group.
 
-    Using `group()` instead of a loop means all tasks are sent to the broker
-    atomically and workers can process them concurrently, bounded only by
-    worker concurrency — critical for scaling to hundreds of tenants.
+    Plan-based sync gating
+    ----------------------
+    The beat fires every BEAT_INTERVAL_MINUTES (15 min by default).
+    Whether any given company is actually synced depends on its plan:
+
+      free        → sync no more often than every 24 hours
+      pro         → sync no more often than every 60 minutes
+      enterprise  → sync no more often than every 15 minutes
+
+    "Due" is determined by comparing now() against the latest
+    CodatConnection.last_synced_at for the company.  If a company has never
+    synced (NULL), it is always eligible.
+
+    Using `group()` means eligible tasks are sent to the broker atomically
+    and workers process them concurrently — critical for scaling to hundreds
+    of tenants.
     """
-    with _SyncSession() as db:
-        rows = db.execute(select(Company.id)).all()
-        company_ids = [str(row[0]) for row in rows]
+    now = _now()
+    company_ids_to_sync: List[str] = []
 
-    if not company_ids:
-        logger.info("sync_all_companies: no companies to sync")
+    with _SyncSession() as db:
+        from sqlalchemy import func
+
+        # For each company: get its plan and the most recent connection sync time
+        rows = db.execute(
+            select(
+                Company.id,
+                func.coalesce(Subscription.plan, "free").label("plan"),
+                func.max(CodatConnection.last_synced_at).label("last_synced_at"),
+            )
+            .outerjoin(
+                Subscription,
+                Subscription.company_id == Company.id,
+            )
+            .outerjoin(
+                CodatConnection,
+                (CodatConnection.company_id == Company.id)
+                & (CodatConnection.status == "linked"),
+            )
+            .group_by(Company.id, Subscription.plan)
+        ).all()
+
+    for company_id, plan_name, last_synced_at in rows:
+        plan = get_plan(plan_name or "free")
+        interval_seconds = plan.sync_interval_minutes * 60
+
+        if last_synced_at is None:
+            # Never synced → always eligible regardless of plan
+            should_sync = True
+        else:
+            # Ensure both datetimes are timezone-aware before subtracting
+            aware_last = (
+                last_synced_at.replace(tzinfo=timezone.utc)
+                if last_synced_at.tzinfo is None
+                else last_synced_at
+            )
+            elapsed = (now - aware_last).total_seconds()
+            should_sync = elapsed >= interval_seconds
+
+        if should_sync:
+            company_ids_to_sync.append(str(company_id))
+        else:
+            logger.debug(
+                "Skipping sync | company_id=%s | plan=%s | last_synced=%s | interval=%ds",
+                company_id,
+                plan_name,
+                last_synced_at,
+                interval_seconds,
+            )
+
+    if not company_ids_to_sync:
+        logger.info("sync_all_companies: no companies due for sync")
         return {"enqueued": 0}
 
-    # Build a Celery group — all tasks fire simultaneously
     sync_group = group(
         sync_company.s(cid, triggered_by="scheduled")
-        for cid in company_ids
+        for cid in company_ids_to_sync
     )
     result = sync_group.delay()
 
     logger.info(
-        "sync_all_companies: enqueued %d company syncs | group_id=%s",
-        len(company_ids),
+        "sync_all_companies: enqueued %d/%d company syncs | group_id=%s",
+        len(company_ids_to_sync),
+        len(rows),
         result.id,
     )
     return {
-        "enqueued": len(company_ids),
+        "enqueued": len(company_ids_to_sync),
+        "total_companies": len(rows),
         "group_id": result.id,
     }

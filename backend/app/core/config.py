@@ -31,8 +31,31 @@ class Settings(BaseSettings):
     CODAT_API_KEY: str
     CODAT_BASE_URL: str = "https://api.codat.io"
 
+    # Stripe
+    # STRIPE_SECRET_KEY: use "sk_test_..." for development, "sk_live_..." for production
+    STRIPE_SECRET_KEY: str = ""
+    # Signing secret from Stripe Dashboard → Developers → Webhooks
+    STRIPE_WEBHOOK_SECRET: str = ""
+    # Price IDs from your Stripe product catalogue
+    STRIPE_PRO_PRICE_ID: str = ""
+    STRIPE_ENTERPRISE_PRICE_ID: str = ""
+
     # Scheduled sync
-    SYNC_INTERVAL_MINUTES: int = 60
+    # SYNC_INTERVAL_MINUTES is the legacy single-interval setting.
+    # With plan-based gating, the beat fires every BEAT_INTERVAL_MINUTES and
+    # sync_all_companies decides per-company based on the plan's sync interval.
+    SYNC_INTERVAL_MINUTES: int = 60  # kept for backward compatibility
+
+    # Celery worker tuning
+    # Max tasks per worker child before it is recycled (prevents memory leaks)
+    CELERY_WORKER_MAX_TASKS_PER_CHILD: int = 200
+    # Concurrency (0 = auto-detect from CPU count)
+    CELERY_WORKER_CONCURRENCY: int = 0
+    # Per-task rate limit for company syncs (Codat has API rate limits)
+    CELERY_SYNC_RATE_LIMIT: str = "20/m"
+    # Soft time limit (SIGTERM) and hard time limit (SIGKILL) in seconds
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 300   # 5 minutes
+    CELERY_TASK_TIME_LIMIT: int = 360        # 6 minutes
 
     @property
     def is_production(self) -> bool:
