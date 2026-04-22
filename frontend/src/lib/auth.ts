@@ -56,7 +56,7 @@ export async function signup(
   password: string,
   full_name?: string,
 ): Promise<TokenResponse> {
-  const res = await fetch("/api/auth/login", {
+  const res = await fetch("/api/auth/signup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password, full_name }),

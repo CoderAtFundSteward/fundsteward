@@ -69,7 +69,7 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
-    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=4
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=4 --queues=default,sync,sync_high
 
   # ── Celery beat (scheduler) ─────────────────────────────────────────────────
   beat:
@@ -97,6 +97,8 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     environment:
+      # In development, the browser makes requests to localhost:8000 directly.
+      # In production, set this to your public API domain (e.g. https://api.yourdomain.com).
       NEXT_PUBLIC_API_URL: http://localhost:8000
     ports:
       - "3000:3000"

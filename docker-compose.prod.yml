@@ -1,0 +1,196 @@
+##
+## FundSteward — production Docker Compose
+##
+## Usage:
+##   docker compose -f docker-compose.prod.yml up -d
+##
+## Prerequisites:
+##   1. Copy backend/.env.example → backend/.env and fill in all secrets.
+##   2. Set DOMAIN, API_URL, and ALLOWED_ORIGINS in the environment or in
+##      a .env file at the project root (see .env.example).
+##   3. Obtain TLS certificates:
+##        docker compose -f docker-compose.prod.yml run --rm certbot certonly \
+##          --webroot --webroot-path=/var/www/certbot -d YOUR_DOMAIN
+##   4. Run database migrations once after first deploy:
+##        docker compose -f docker-compose.prod.yml exec api \
+##          alembic -c app/db/migrations/alembic.ini upgrade head
+##
+## Key differences vs docker-compose.yml (dev):
+##   - No bind-mounts (images are immutable)
+##   - No --reload on uvicorn
+##   - Frontend runs `node server.js` (standalone build)
+##   - nginx handles TLS, routing, rate limiting, and security headers
+##   - Celery worker consumes all three queues
+##
+
+version: "3.9"
+
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fundsteward}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Not exposed to the host — only reachable by other services on this network
+    expose:
+      - "5432"
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    expose:
+      - "6379"
+
+  # ── FastAPI backend ─────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-fundsteward}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+    # Production: no --reload, workers = 2 × CPU cores + 1
+    command: >
+      uvicorn app.main:app
+        --host 0.0.0.0
+        --port 8000
+        --workers 4
+        --proxy-headers
+        --forwarded-allow-ips='*'
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ── Celery worker ────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-fundsteward}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      celery -A app.tasks.celery_app worker
+        --loglevel=info
+        --concurrency=4
+        --queues=default,sync,sync_high
+
+  # ── Celery beat (scheduler) ──────────────────────────────────────────────────
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-fundsteward}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.tasks.celery_app beat --loglevel=info
+
+  # ── Next.js frontend ─────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Baked into the Next.js bundle at build time — must be your public API URL
+        NEXT_PUBLIC_API_URL: ${API_URL:?API_URL is required (e.g. https://api.yourdomain.com)}
+        NEXT_PUBLIC_APP_NAME: FundSteward
+    restart: unless-stopped
+    expose:
+      - "3000"
+    depends_on:
+      - api
+    # Standalone output — no bind-mounts needed
+    command: node server.js
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: "0.0.0.0"
+
+  # ── nginx reverse proxy (TLS + routing) ──────────────────────────────────────
+  nginx:
+    image: nginx:1.25-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - certbot_www:/var/www/certbot:ro
+      - certbot_certs:/etc/letsencrypt:ro
+    depends_on:
+      - api
+      - frontend
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+  # ── Certbot (TLS certificate management) ─────────────────────────────────────
+  certbot:
+    image: certbot/certbot
+    volumes:
+      - certbot_www:/var/www/certbot
+      - certbot_certs:/etc/letsencrypt
+    # Run manually: docker compose -f docker-compose.prod.yml run --rm certbot renew
+    entrypoint: /bin/sh -c "trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done"
+
+volumes:
+  postgres_data:
+  redis_data:
+  certbot_www:
+  certbot_certs:

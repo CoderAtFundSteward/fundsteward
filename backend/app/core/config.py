@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     DEBUG: bool = False
     SECRET_KEY: str
+    # In production set this to your real frontend origin(s), e.g.:
+    # ALLOWED_ORIGINS=["https://app.yourdomain.com"]
     ALLOWED_ORIGINS: List[str] = ["http://localhost:3000"]
 
     # Database
