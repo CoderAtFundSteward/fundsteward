@@ -1,0 +1,46 @@
+from fastapi import APIRouter, status
+
+from app.core.dependencies import CurrentUser, DBSession
+from app.core.exceptions import ForbiddenError, NotFoundError
+from app.schemas.company import CompanyCreate, CompanyResponse, CompanyUpdate
+from app.services.company_service import CompanyService
+from app.services.user_service import UserService
+
+router = APIRouter(prefix="/companies", tags=["companies"])
+
+
+@router.post("", response_model=CompanyResponse, status_code=status.HTTP_201_CREATED)
+async def create_company(
+    payload: CompanyCreate,
+    current_user: CurrentUser,
+    db: DBSession,
+) -> CompanyResponse:
+    company = await CompanyService(db).create(payload)
+    await UserService(db).assign_company(current_user, company.id)
+    return CompanyResponse.model_validate(company)
+
+
+@router.get("/me", response_model=CompanyResponse)
+async def get_my_company(current_user: CurrentUser, db: DBSession) -> CompanyResponse:
+    if not current_user.company_id:
+        raise NotFoundError("Company")
+    company = await CompanyService(db).get_by_id(current_user.company_id)
+    if not company:
+        raise NotFoundError("Company")
+    return CompanyResponse.model_validate(company)
+
+
+@router.patch("/me", response_model=CompanyResponse)
+async def update_my_company(
+    payload: CompanyUpdate,
+    current_user: CurrentUser,
+    db: DBSession,
+) -> CompanyResponse:
+    if not current_user.company_id:
+        raise NotFoundError("Company")
+    service = CompanyService(db)
+    company = await service.get_by_id(current_user.company_id)
+    if not company:
+        raise NotFoundError("Company")
+    updated = await service.update(company, payload)
+    return CompanyResponse.model_validate(updated)
