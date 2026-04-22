@@ -1,7 +1,7 @@
 from fastapi import APIRouter, status
 
 from app.core.dependencies import CurrentUser, DBSession
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.schemas.company import CompanyCreate, CompanyResponse, CompanyUpdate
 from app.services.company_service import CompanyService
 from app.services.user_service import UserService
@@ -15,6 +15,20 @@ async def create_company(
     current_user: CurrentUser,
     db: DBSession,
 ) -> CompanyResponse:
+    """
+    Create a new company and assign the authenticated user to it.
+
+    Multi-tenancy guard: a user may only belong to one company at a time.
+    Allowing re-assignment would orphan all existing transactions, connections,
+    and sync logs that belong to the original company, and could be exploited
+    to escape subscription tiers.
+    """
+    if current_user.company_id is not None:
+        raise ConflictError(
+            "You already belong to a company. "
+            "A user cannot be assigned to more than one company."
+        )
+
     company = await CompanyService(db).create(payload)
     await UserService(db).assign_company(current_user, company.id)
     return CompanyResponse.model_validate(company)
@@ -36,6 +50,12 @@ async def update_my_company(
     current_user: CurrentUser,
     db: DBSession,
 ) -> CompanyResponse:
+    """
+    Update the current user's own company.
+
+    Uses `current_user.company_id` — never a user-supplied ID — so a user
+    can only ever mutate their own tenant's data.
+    """
     if not current_user.company_id:
         raise NotFoundError("Company")
     service = CompanyService(db)
